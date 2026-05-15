@@ -1,4 +1,4 @@
-modules = ["nodejs-24"]
+modules = ["nodejs-24", "postgresql-16"]
 
 [deployment]
 router = "application"
@@ -47,3 +47,6 @@ N8N_WF5_ID = "2Y2gTIMibmxVI4vQ"
 N8N_WF6_ID = "t1t2nzG3MZv2HrpP"
 N8N_WF7_ID = "U0RWzK9PcA5dwQia"
 N8N_WF8_ID = "o447o0jEx1LuDGT5"
+
+[nix]
+channel = "stable-25_05"
