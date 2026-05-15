@@ -1,0 +1,295 @@
+{
+  "name": "WF3 — RAG Query Pipeline",
+  "nodes": [
+    {
+      "id": "lang-detect",
+      "name": "Language Detection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [100, 300],
+      "parameters": {
+        "jsCode": "const text = $json.content || '';\nconst hasArabic  = /[\\u0600-\\u06FF]/.test(text);\nconst hasEnglish = /[a-zA-Z]/.test(text);\nlet language = 'ar';\nif (hasArabic && hasEnglish)  language = 'mixed';\nelse if (!hasArabic && hasEnglish) language = 'en';\nreturn [{ json: { ...$json, language } }];"
+      }
+    },
+    {
+      "id": "intent-classifier",
+      "name": "Intent Classifier Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [320, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ contents: [{ parts: [{ text: 'صنّف هذا النص بكلمة واحدة فقط من: direct | analytical | comparison | excel | statistical | out_of_scope\\nالنص: ' + $json.content }] }] }) }}"
+      },
+      "credentials": { "httpQueryAuth": { "name": "Gemini API" } }
+    },
+    {
+      "id": "compute-cache-key",
+      "name": "Compute Cache Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [540, 300],
+      "parameters": {
+        "jsCode": "const crypto   = require('crypto');\nconst content  = $('Language Detection').first().json.content || '';\nconst user_id  = $('Language Detection').first().json.user_id  || '';\nconst cacheKey = 'cache:' + crypto.createHash('md5').update(content + user_id).digest('hex');\nconst intent   = $json.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'direct';\nreturn [{ json: { ...$('Language Detection').first().json, cacheKey, intent } }];"
+      }
+    },
+    {
+      "id": "cache-check",
+      "name": "Cache Check Redis",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [760, 300],
+      "parameters": {
+        "operation": "get",
+        "key": "={{ $json.cacheKey }}"
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "cache-hit",
+      "name": "Cache Hit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [980, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "ch-cond", "leftValue": "={{ $json.value }}", "rightValue": "", "operator": { "type": "string", "operation": "notEmpty" } }]
+        }
+      }
+    },
+    {
+      "id": "send-cached-tg",
+      "name": "Send Cached Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1200, 220],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $('Language Detection').first().json.chat_id }}",
+        "text": "={{ $json.value }}",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "get-allowed-files",
+      "name": "Get Allowed Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 380],
+      "parameters": {
+        "jsCode": "const session      = JSON.parse($('Language Detection').first().json.sessionData || '{}');\nconst allowedFiles = JSON.parse(session.allowed_files || '[]');\nreturn [{ json: { ...$('Language Detection').first().json, allowedFiles } }];"
+      }
+    },
+    {
+      "id": "generate-embedding",
+      "name": "Generate Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1420, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/embeddings",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ model: 'text-embedding-3-large', input: $('Language Detection').first().json.content }) }}"
+      },
+      "credentials": { "httpHeaderAuth": { "name": "OpenAI API" } }
+    },
+    {
+      "id": "pinecone-search",
+      "name": "Pinecone Vector Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1640, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PINECONE_INDEX_HOST }}/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ vector: $json.data[0].embedding, topK: 10, includeMetadata: true, filter: $('Get Allowed Files').first().json.allowedFiles.length > 0 ? { file_id: { '$in': $('Get Allowed Files').first().json.allowedFiles } } : {} }) }}"
+      },
+      "credentials": { "httpHeaderAuth": { "name": "Pinecone API" } }
+    },
+    {
+      "id": "confidence-check",
+      "name": "Confidence Score Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1860, 380],
+      "parameters": {
+        "jsCode": "const matches = $json.matches || [];\nif (!matches.length) return [{ json: { ...$json, confidence_level:'none', best_score:0, chunks:[] } }];\nconst best   = matches[0].score || 0;\nconst chunks = matches.map(m => ({ text: m.metadata?.content_text || '', source: m.metadata?.file_name || '', sheet: m.metadata?.sheet_name || '', row: m.metadata?.row_number || '', file_id: m.metadata?.file_id || '' }));\nlet confidence_level = 'low';\nif (best > 0.85)      confidence_level = 'high';\nelse if (best >= 0.60) confidence_level = 'medium';\nreturn [{ json: { ...$('Language Detection').first().json, confidence_level, best_score:best, chunks } }];"
+      }
+    },
+    {
+      "id": "confidence-route",
+      "name": "Route by Confidence",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [2080, 380],
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.confidence_level }}",
+        "rules": {
+          "rules": [
+            { "value2": "high",   "output": 0 },
+            { "value2": "medium", "output": 1 },
+            { "value2": "low",    "output": 2 },
+            { "value2": "none",   "output": 2 }
+          ]
+        }
+      }
+    },
+    {
+      "id": "generate-answer",
+      "name": "Generate Answer Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2300, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ contents: [{ parts: [{ text: 'أنت مساعد بيانات متخصص. أجب فقط من المعلومات المقدمة. لا تستنتج. اذكر المصدر دائماً. رد بلغة السؤال.\\n\\nالمعلومات:\\n' + $json.chunks.map(c => c.text + ' [' + c.source + ' | ' + c.sheet + ' | صف ' + c.row + ']').join('\\n') + '\\n\\nالسؤال: ' + $json.content }] }] }) }}"
+      },
+      "credentials": { "httpQueryAuth": { "name": "Gemini API" } }
+    },
+    {
+      "id": "fallback-gpt",
+      "name": "Fallback GPT-4o",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2300, 440],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ model:'gpt-4o', messages:[{ role:'system', content:'أنت مساعد بيانات. أجب فقط من المعلومات المقدمة. اذكر المصدر.' }, { role:'user', content:$('Confidence Score Check').first().json.content + '\\n\\nالمعلومات:\\n' + $('Confidence Score Check').first().json.chunks.map(c => c.text).join('\\n') }] }) }}"
+      },
+      "credentials": { "httpHeaderAuth": { "name": "OpenAI API" } }
+    },
+    {
+      "id": "low-confidence-msg",
+      "name": "Low Confidence Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [2300, 560],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "🔍 عذراً، لم أجد إجابة دقيقة في بياناتك لهذا السؤال.\nجرّب صياغة أخرى أو تحقق من أن الملف يحتوي على هذه المعلومات."
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "format-answer",
+      "name": "Format Final Answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2520, 360],
+      "parameters": {
+        "jsCode": "let answer = '';\ntry { answer = $('Generate Answer Gemini').first().json.candidates[0].content.parts[0].text || ''; }\ncatch(e) {\n  try { answer = $('Fallback GPT-4o').first().json.choices[0].message.content || ''; }\n  catch(e2) { answer = 'عذراً، خدمة AI غير متاحة مؤقتاً.'; }\n}\nconst chunks = $('Confidence Score Check').first().json.chunks || [];\nconst src    = chunks[0] ? ('\\n\\n📌 *المصدر:* ' + chunks[0].source + ' | ' + chunks[0].sheet + ' | صف ' + chunks[0].row) : '';\nreturn [{ json: { ...$('Confidence Score Check').first().json, final_answer: answer + src, wasFallback: !!($('Fallback GPT-4o').first()?.json) } }];"
+      }
+    },
+    {
+      "id": "send-answer-tg",
+      "name": "Send Answer Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [2740, 300],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.final_answer }}",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "send-answer-wa",
+      "name": "Send Answer WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2740, 420],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.API_SERVER_URL }}/api/sessions/{{ $env.DEFAULT_WA_SESSION_ID }}/send/text",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ number:$json.phone, message:$json.final_answer }) }}"
+      },
+      "credentials": { "httpHeaderAuth": { "name": "SheetMind API Key" } }
+    },
+    {
+      "id": "cache-save",
+      "name": "Cache Save Redis",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2960, 300],
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $json.cacheKey }}",
+        "value": "={{ $json.final_answer }}",
+        "expire": true,
+        "ttl": 3600
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "log-query",
+      "name": "Log Query DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [3180, 300],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO query_logs (ai_user_id, question, answer, confidence_score, model_used, response_time_ms, was_fallback, language, cache_hit) VALUES ((SELECT id FROM ai_users WHERE phone=$1 LIMIT 1),$2,$3,$4,$5,$6,$7,$8,false)",
+        "additionalFields": { "queryParams": "={{ [$json.phone, $json.content, $json.final_answer, $json.best_score, $json.wasFallback ? 'gpt-4o':'gemini-2.5-pro', Date.now() - ($json.timestamp||Date.now()), $json.wasFallback||false, $json.language||'ar'] }}" }
+      },
+      "credentials": { "postgres": { "name": "PostgreSQL SheetMind" } }
+    }
+  ],
+  "connections": {
+    "Language Detection":      { "main": [[{ "node": "Intent Classifier Gemini",  "type": "main", "index": 0 }]] },
+    "Intent Classifier Gemini":{ "main": [[{ "node": "Compute Cache Key",         "type": "main", "index": 0 }]] },
+    "Compute Cache Key":       { "main": [[{ "node": "Cache Check Redis",          "type": "main", "index": 0 }]] },
+    "Cache Check Redis":       { "main": [[{ "node": "Cache Hit?",                 "type": "main", "index": 0 }]] },
+    "Cache Hit?":              { "main": [[{ "node": "Send Cached Telegram",       "type": "main", "index": 0 }], [{ "node": "Get Allowed Files", "type": "main", "index": 0 }]] },
+    "Get Allowed Files":       { "main": [[{ "node": "Generate Embedding",         "type": "main", "index": 0 }]] },
+    "Generate Embedding":      { "main": [[{ "node": "Pinecone Vector Search",     "type": "main", "index": 0 }]] },
+    "Pinecone Vector Search":  { "main": [[{ "node": "Confidence Score Check",     "type": "main", "index": 0 }]] },
+    "Confidence Score Check":  { "main": [[{ "node": "Route by Confidence",        "type": "main", "index": 0 }]] },
+    "Route by Confidence":     { "main": [
+      [{ "node": "Generate Answer Gemini", "type": "main", "index": 0 }],
+      [{ "node": "Generate Answer Gemini", "type": "main", "index": 0 }],
+      [{ "node": "Low Confidence Message", "type": "main", "index": 0 }]
+    ]},
+    "Generate Answer Gemini":  {
+      "main":  [[{ "node": "Format Final Answer", "type": "main", "index": 0 }]],
+      "error": [[{ "node": "Fallback GPT-4o",     "type": "main", "index": 0 }]]
+    },
+    "Fallback GPT-4o":         { "main": [[{ "node": "Format Final Answer",  "type": "main", "index": 0 }]] },
+    "Format Final Answer":     { "main": [[{ "node": "Send Answer Telegram",  "type": "main", "index": 0 }]] },
+    "Send Answer Telegram":    { "main": [[{ "node": "Send Answer WhatsApp",  "type": "main", "index": 0 }]] },
+    "Send Answer WhatsApp":    { "main": [[{ "node": "Cache Save Redis",      "type": "main", "index": 0 }]] },
+    "Cache Save Redis":        { "main": [[{ "node": "Log Query DB",          "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

@@ -1,0 +1,106 @@
+{
+  "name": "WF4 — Voice Processing",
+  "nodes": [
+    {
+      "id": "download-voice-tg",
+      "name": "Download Voice Telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [100, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/getFile?file_id={{ $json.content }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "get-file-path",
+      "name": "Get File Path",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 300],
+      "parameters": {
+        "jsCode": "const filePath = $json.result?.file_path || '';\nconst fileUrl  = `https://api.telegram.org/file/bot${process.env.TELEGRAM_BOT_TOKEN}/${filePath}`;\nreturn [{ json: { ...$json, fileUrl } }];"
+      }
+    },
+    {
+      "id": "download-audio",
+      "name": "Download Audio File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [540, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.fileUrl }}",
+        "options": { "response": { "response": { "responseFormat": "file" } } }
+      }
+    },
+    {
+      "id": "transcribe-whisper",
+      "name": "Transcribe Whisper",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [760, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "model",    "value": "whisper-1",                       "parameterType": "formData" },
+            { "name": "language", "value": "={{ $('Language Detection').first().json.language === 'en' ? 'en' : 'ar' }}", "parameterType": "formData" },
+            { "name": "file",     "value": "data",                            "parameterType": "formBinaryData" }
+          ]
+        }
+      },
+      "credentials": { "httpHeaderAuth": { "name": "OpenAI API" } }
+    },
+    {
+      "id": "inject-text",
+      "name": "Inject Transcribed Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 300],
+      "parameters": {
+        "jsCode": "const transcribedText = $json.text || '';\nif (!transcribedText.trim()) {\n  return [{ json: { ...$json, skipRag: true, voiceError: 'لم أتمكن من فهم الرسالة الصوتية.' } }];\n}\nreturn [{ json: { ...($('Language Detection').first().json || {}), content: transcribedText, message_type: 'text', transcribedFrom: 'voice' } }];"
+      }
+    },
+    {
+      "id": "voice-error-check",
+      "name": "Voice Error?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1200, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "ve-cond", "leftValue": "={{ $json.skipRag }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true" } }]
+        }
+      }
+    },
+    {
+      "id": "voice-error-msg",
+      "name": "Voice Error Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1400, 220],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "🎤 {{ $json.voiceError }}\nأعد إرسال الرسالة الصوتية بصوت أوضح."
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    }
+  ],
+  "connections": {
+    "Download Voice Telegram": { "main": [[{ "node": "Get File Path",           "type": "main", "index": 0 }]] },
+    "Get File Path":           { "main": [[{ "node": "Download Audio File",      "type": "main", "index": 0 }]] },
+    "Download Audio File":     { "main": [[{ "node": "Transcribe Whisper",       "type": "main", "index": 0 }]] },
+    "Transcribe Whisper":      { "main": [[{ "node": "Inject Transcribed Text",  "type": "main", "index": 0 }]] },
+    "Inject Transcribed Text": { "main": [[{ "node": "Voice Error?",             "type": "main", "index": 0 }]] },
+    "Voice Error?":            { "main": [[{ "node": "Voice Error Message",      "type": "main", "index": 0 }], []] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

@@ -26,3 +26,12 @@ externalPort = 8080
 [[ports]]
 localPort = 8081
 externalPort = 80
+
+[[ports]]
+localPort = 23183
+externalPort = 3000
+
+[userenv]
+
+[userenv.shared]
+JWT_SECRET = "b5146e4c3cca5c2200b86a80d63cd81bd25529300a05292014501c4561728ddcbd9780199fd615518e6fa723cfe57a86"

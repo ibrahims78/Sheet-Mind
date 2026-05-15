@@ -1,0 +1,57 @@
+{
+  "name": "WF6 — Notification Center",
+  "nodes": [
+    {
+      "id": "notify-center",
+      "name": "Notification Center",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [100, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "notify-internal",
+        "responseMode": "onReceived"
+      }
+    },
+    {
+      "id": "silence-check",
+      "name": "Silence Hours Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 300],
+      "parameters": {
+        "jsCode": "const tz       = process.env.TIMEZONE || 'Asia/Riyadh';\nconst now      = new Date().toLocaleString('en-US', { timeZone: tz });\nconst hour     = new Date(now).getHours();\nconst type     = $json.type || '';\nconst isCrit   = ['suspicious', 'error'].includes(type);\nconst isSilent = hour >= 23 || hour < 8;\nif (isSilent && !isCrit) {\n  console.log(`[WF6] Silent hours (${hour}:xx) — skipping non-critical: ${type}`);\n  return [];\n}\nreturn [{ json: $json }];"
+      }
+    },
+    {
+      "id": "build-msg",
+      "name": "Build Notification Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [540, 300],
+      "parameters": {
+        "jsCode": "const type = $json.type || 'info';\nconst emoji = { login:'🟢', logout:'🔴', suspicious:'⚠️', sync_done:'📁', error:'🚨', form_submission:'📝' }[type] || 'ℹ️';\nconst templates = {\n  login:           `${emoji} *دخول جديد*\\nالاسم: ${$json.name}\\nالرقم: ${$json.phone}\\nالمنصة: ${$json.platform}`,\n  logout:          `${emoji} *انتهت جلسة*\\nالرقم: ${$json.phone}\\nالمنصة: ${$json.platform}`,\n  suspicious:      `${emoji} *محاولة مشبوهة*\\nالرقم: ${$json.phone}\\nالمفتاح: ${$json.key}\\nالمحاولات: ${$json.attempts}`,\n  sync_done:       `${emoji} *مزامنة مكتملة*\\nالملف: ${$json.file}`,\n  error:           `${emoji} *خطأ في النظام*\\nالتفاصيل: ${$json.details}`,\n  form_submission: `${emoji} *طلب جديد*\\nالنموذج: ${$json.formName}\\nالوقت: ${new Date().toLocaleString('ar-SA')}`\n};\nconst text = templates[type] || JSON.stringify($json);\nreturn [{ json: { ...$json, message_text: text } }];"
+      }
+    },
+    {
+      "id": "send-admin-tg",
+      "name": "Send Admin Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [760, 300],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $env.ADMIN_TELEGRAM_CHAT_ID }}",
+        "text": "={{ $json.message_text }}",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    }
+  ],
+  "connections": {
+    "Notification Center":        { "main": [[{ "node": "Silence Hours Check",       "type": "main", "index": 0 }]] },
+    "Silence Hours Check":        { "main": [[{ "node": "Build Notification Message", "type": "main", "index": 0 }]] },
+    "Build Notification Message": { "main": [[{ "node": "Send Admin Telegram",        "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

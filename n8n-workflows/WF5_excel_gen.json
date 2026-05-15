@@ -1,0 +1,81 @@
+{
+  "name": "WF5 — Excel Generation",
+  "nodes": [
+    {
+      "id": "build-excel-data",
+      "name": "Build Excel Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [100, 300],
+      "parameters": {
+        "jsCode": "const chunks = $json.chunks || [];\nif (!chunks.length) return [{ json: { ...$json, noData: true } }];\nconst rows = chunks.map((c, i) => ({\n  '#':      i + 1,\n  'المصدر': c.source || '',\n  'الورقة': c.sheet  || '',\n  'الصف':   c.row    || '',\n  'البيانات': c.text || ''\n}));\nreturn [{ json: { ...$json, excelRows: rows } }];"
+      }
+    },
+    {
+      "id": "generate-excel",
+      "name": "Generate Excel File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 300],
+      "parameters": {
+        "jsCode": "const XLSX = require('xlsx');\nconst rows = $json.excelRows || [];\nconst wb   = XLSX.utils.book_new();\nconst ws   = XLSX.utils.json_to_sheet(rows);\nXLSX.utils.book_append_sheet(wb, ws, 'نتائج البحث');\nconst buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });\nconst b64    = buffer.toString('base64');\nreturn [{ json: { ...$json, excelBase64: b64, fileName: 'sheetmind_results_' + Date.now() + '.xlsx' } }];"
+      }
+    },
+    {
+      "id": "upload-excel",
+      "name": "Upload Excel to API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [540, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.API_SERVER_URL }}/api/files/temp-upload",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ base64: $json.excelBase64, fileName: $json.fileName, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }) }}"
+      },
+      "credentials": { "httpHeaderAuth": { "name": "SheetMind API Key" } }
+    },
+    {
+      "id": "send-excel-tg",
+      "name": "Send Excel Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [760, 260],
+      "parameters": {
+        "operation": "sendDocument",
+        "chatId": "={{ $json.chat_id }}",
+        "binaryData": false,
+        "fileName": "={{ $('Generate Excel File').first().json.fileName }}",
+        "caption": "📊 نتائج بحثك — {{ $('Generate Excel File').first().json.excelRows?.length || 0 }} صف"
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "send-excel-wa",
+      "name": "Send Excel WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [760, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.API_SERVER_URL }}/api/sessions/{{ $env.DEFAULT_WA_SESSION_ID }}/send/file",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ number:$json.phone, fileUrl:$json.tempUrl, caption:'📊 نتائج بحثك', fileName:$('Generate Excel File').first().json.fileName }) }}"
+      },
+      "credentials": { "httpHeaderAuth": { "name": "SheetMind API Key" } }
+    }
+  ],
+  "connections": {
+    "Build Excel Data":    { "main": [[{ "node": "Generate Excel File", "type": "main", "index": 0 }]] },
+    "Generate Excel File": { "main": [[{ "node": "Upload Excel to API", "type": "main", "index": 0 }]] },
+    "Upload Excel to API": { "main": [[{ "node": "Send Excel Telegram", "type": "main", "index": 0 }]] },
+    "Send Excel Telegram": { "main": [[{ "node": "Send Excel WhatsApp", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

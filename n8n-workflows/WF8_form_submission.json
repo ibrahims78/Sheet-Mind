@@ -1,0 +1,92 @@
+{
+  "name": "WF8 — Form Submission Handler",
+  "nodes": [
+    {
+      "id": "form-webhook",
+      "name": "Form Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [100, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "form-submission",
+        "responseMode": "responseNode",
+        "options": { "rawBody": false }
+      }
+    },
+    {
+      "id": "validate-enrich",
+      "name": "Validate and Enrich",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 300],
+      "parameters": {
+        "jsCode": "const crypto    = require('crypto');\nconst body      = $json.body || $json;\nconst requestId = 'REQ-' + crypto.randomBytes(4).toString('hex').toUpperCase();\nconst submitted = new Date().toISOString();\nreturn [{ json: { ...body, requestId, submittedAt: submitted } }];"
+      }
+    },
+    {
+      "id": "save-sheets",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [540, 300],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": { "__rl": true, "value": "={{ $env.GOOGLE_SHEET_ID }}", "mode": "id" },
+        "sheetName":  { "__rl": true, "value": "gid=0", "mode": "id" },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": []
+        }
+      },
+      "credentials": { "googleSheetsOAuth2Api": { "name": "Google Sheets SheetMind" } }
+    },
+    {
+      "id": "admin-notification",
+      "name": "Admin Notification",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [760, 300],
+      "parameters": {
+        "operation": "send",
+        "toList": "ADMIN_EMAIL",
+        "subject": "=طلب جديد: {{ $json.requestId }}",
+        "emailType": "html",
+        "message": "=<h2>طلب جديد</h2><p>رقم الطلب: {{ $json.requestId }}</p><p>التاريخ: {{ $json.submittedAt }}</p>"
+      },
+      "credentials": { "gmailOAuth2": { "name": "Gmail" } }
+    },
+    {
+      "id": "notify-sheetmind",
+      "name": "Notify SheetMind",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [980, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.API_SERVER_URL }}/api/form-workflows/{{ $env.FORM_WORKFLOW_ID }}/submission",
+        "sendBody": false,
+        "options": { "timeout": 5000 }
+      }
+    },
+    {
+      "id": "respond-success",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1200, 300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"success\": true, \"requestId\": \"{{ $json.requestId }}\" }"
+      }
+    }
+  ],
+  "connections": {
+    "Form Webhook":          { "main": [[{ "node": "Validate and Enrich",   "type": "main", "index": 0 }]] },
+    "Validate and Enrich":   { "main": [[{ "node": "Save to Google Sheets", "type": "main", "index": 0 }]] },
+    "Save to Google Sheets": { "main": [[{ "node": "Admin Notification",    "type": "main", "index": 0 }]] },
+    "Admin Notification":    { "main": [[{ "node": "Notify SheetMind",      "type": "main", "index": 0 }]] },
+    "Notify SheetMind":      { "main": [[{ "node": "Respond Success",       "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

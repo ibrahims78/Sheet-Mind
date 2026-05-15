@@ -1,0 +1,480 @@
+{
+  "name": "WF1 — SheetMind Auth & Session",
+  "nodes": [
+    {
+      "id": "wh-telegram",
+      "name": "Telegram Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [100, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "telegram-incoming",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      }
+    },
+    {
+      "id": "wh-whatsapp",
+      "name": "WhatsApp Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [100, 500],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-incoming",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      }
+    },
+    {
+      "id": "normalize",
+      "name": "Normalize Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 400],
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nconst source = $input.first().json._source || 'telegram';\nlet platform, user_id, phone, message_type, content, chat_id;\nif (source === 'telegram') {\n  const msg = body.message || body.edited_message || {};\n  platform = 'telegram';\n  user_id  = String(msg.from?.id || '');\n  phone    = String(msg.from?.id || '');\n  chat_id  = String(msg.chat?.id || '');\n  const text  = msg.text || '';\n  const voice = msg.voice || msg.audio || null;\n  const doc   = msg.document || null;\n  if (voice)                                        { message_type = 'voice';    content = voice.file_id; }\n  else if (doc && doc.file_name?.endsWith('.xlsx')) { message_type = 'excel';    content = doc.file_id; }\n  else if (/^ON[A-Z0-9]{4}$/i.test(text.trim()))   { message_type = 'on_key';   content = text.trim().toUpperCase(); }\n  else if (/^OFF[A-Z0-9]{3}$/i.test(text.trim()))  { message_type = 'off_key';  content = text.trim().toUpperCase(); }\n  else                                              { message_type = 'text';     content = text; }\n} else {\n  platform     = 'whatsapp';\n  user_id      = body.from || '';\n  phone        = (body.from || '').replace('@c.us', '');\n  chat_id      = body.from || '';\n  const text   = body.body || '';\n  const mtype  = body.type || 'text';\n  if (mtype === 'audio' || mtype === 'ptt')         { message_type = 'voice';    content = body.mediaKey || ''; }\n  else if (/^ON[A-Z0-9]{4}$/i.test(text.trim()))   { message_type = 'on_key';   content = text.trim().toUpperCase(); }\n  else if (/^OFF[A-Z0-9]{3}$/i.test(text.trim()))  { message_type = 'off_key';  content = text.trim().toUpperCase(); }\n  else                                              { message_type = 'text';     content = text; }\n}\nreturn [{ json: { platform, user_id, phone, chat_id, message_type, content, timestamp: Date.now() } }];"
+      }
+    },
+    {
+      "id": "cache-key-gen",
+      "name": "Cache Key Generator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 600],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst content  = $json.content  || '';\nconst user_id  = $json.user_id  || '';\nconst cacheKey = 'cache:' + crypto.createHash('md5').update(content + user_id).digest('hex');\nreturn [{ json: { ...$json, cacheKey } }];"
+      }
+    },
+    {
+      "id": "rate-limit",
+      "name": "Rate Limit Check",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [540, 400],
+      "parameters": {
+        "operation": "incr",
+        "key": "=rate:{{ $json.phone }}",
+        "expire": true,
+        "ttl": 60
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "rate-check",
+      "name": "Rate Limit OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [740, 400],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [{ "id": "rate-cond", "leftValue": "={{ $json.value }}", "rightValue": 10, "operator": { "type": "number", "operation": "smallerEqual" } }]
+        }
+      }
+    },
+    {
+      "id": "rate-exceeded-msg",
+      "name": "Rate Exceeded Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [940, 550],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $('Normalize Message').first().json.chat_id }}",
+        "text": "⚠️ تجاوزت الحد المسموح. انتظر دقيقة."
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "route-type",
+      "name": "Message Type Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [940, 300],
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.message_type }}",
+        "rules": {
+          "rules": [
+            { "value2": "on_key",  "output": 0 },
+            { "value2": "off_key", "output": 1 },
+            { "value2": "text",    "output": 2 },
+            { "value2": "voice",   "output": 3 },
+            { "value2": "excel",   "output": 4 }
+          ]
+        },
+        "fallbackOutput": 5
+      }
+    },
+    {
+      "id": "blacklist-check",
+      "name": "Blacklist Check",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1140, 100],
+      "parameters": {
+        "operation": "get",
+        "key": "=blacklist:{{ $json.phone }}"
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "blacklist-if",
+      "name": "Is Blacklisted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 100],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "bl-cond", "leftValue": "={{ $json.value }}", "rightValue": "", "operator": { "type": "string", "operation": "empty" } }]
+        }
+      }
+    },
+    {
+      "id": "validate-key",
+      "name": "Validate ON Key",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1540, 100],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, full_name, phone, off_key, language, status, allowed_files FROM ai_users WHERE on_key = $1 AND status = 'active' LIMIT 1",
+        "additionalFields": { "queryParams": "={{ [$json.content] }}" }
+      },
+      "credentials": { "postgres": { "name": "PostgreSQL SheetMind" } }
+    },
+    {
+      "id": "key-found",
+      "name": "Key Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1740, 100],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "kf-cond", "leftValue": "={{ $json.rows?.length || 0 }}", "rightValue": 0, "operator": { "type": "number", "operation": "larger" } }]
+        }
+      }
+    },
+    {
+      "id": "phone-match",
+      "name": "Phone Match?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1940, 100],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "pm-cond", "leftValue": "={{ $json.rows[0].phone }}", "rightValue": "={{ $('Normalize Message').first().json.phone }}", "operator": { "type": "string", "operation": "equals" } }]
+        }
+      }
+    },
+    {
+      "id": "attempt-counter",
+      "name": "Increment Attempts",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2140, 250],
+      "parameters": {
+        "operation": "incr",
+        "key": "=attempts:{{ $('Normalize Message').first().json.phone }}",
+        "expire": true,
+        "ttl": 3600
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "attempts-if",
+      "name": "5+ Attempts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2340, 250],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "at-cond", "leftValue": "={{ $json.value }}", "rightValue": 5, "operator": { "type": "number", "operation": "largerEqual" } }]
+        }
+      }
+    },
+    {
+      "id": "add-blacklist",
+      "name": "Add to Blacklist",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2540, 150],
+      "parameters": {
+        "operation": "set",
+        "key": "=blacklist:{{ $('Normalize Message').first().json.phone }}",
+        "value": "blocked",
+        "expire": true,
+        "ttl": 86400
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "notify-suspicious",
+      "name": "Notify Suspicious",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2540, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_WEBHOOK_NOTIFY }}",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ type:'suspicious', phone:$('Normalize Message').first().json.phone, key:$('Normalize Message').first().json.content, attempts:$('Increment Attempts').first().json.value }) }}"
+      }
+    },
+    {
+      "id": "wrong-key-msg",
+      "name": "Wrong Key Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [2540, 450],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $('Normalize Message').first().json.chat_id }}",
+        "text": "❌ مفتاح غير صحيح. تبقى {{ Math.max(0, 5 - $('Increment Attempts').first().json.value) }} محاولات."
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "close-old-session",
+      "name": "Close Old Session",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2140, 80],
+      "parameters": {
+        "operation": "delete",
+        "key": "=session:{{ $('Normalize Message').first().json.user_id }}"
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "create-session",
+      "name": "Create Session Redis",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [2340, 80],
+      "parameters": {
+        "operation": "set",
+        "key": "=session:{{ $('Normalize Message').first().json.user_id }}",
+        "value": "={{ JSON.stringify({ user_id:$('Normalize Message').first().json.user_id, phone:$('Normalize Message').first().json.phone, platform:$('Normalize Message').first().json.platform, chat_id:$('Normalize Message').first().json.chat_id, ai_user_id:$('Validate ON Key').first().json.rows[0].id, allowed_files:$('Validate ON Key').first().json.rows[0].allowed_files, language:$('Validate ON Key').first().json.rows[0].language, started_at:Date.now(), messages:[], last_entity:null }) }}",
+        "expire": true,
+        "ttl": 300
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "insert-session-db",
+      "name": "Insert AI Session DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [2540, 80],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ai_sessions (ai_user_id, platform, chat_id, status) VALUES ($1, $2, $3, 'active') RETURNING id",
+        "additionalFields": { "queryParams": "={{ [$('Validate ON Key').first().json.rows[0].id, $('Normalize Message').first().json.platform, $('Normalize Message').first().json.chat_id] }}" }
+      },
+      "credentials": { "postgres": { "name": "PostgreSQL SheetMind" } }
+    },
+    {
+      "id": "send-welcome-tg",
+      "name": "Send Welcome Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [2740, 60],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $('Normalize Message').first().json.chat_id }}",
+        "text": "=🎉 مرحباً {{ $('Validate ON Key').first().json.rows[0].full_name }}!\nأنت الآن متصل بـ SheetMind AI.\n\nيمكنك سؤالي عن أي بيانات في ملفاتك.\nلإنهاء الجلسة أرسل: *{{ $('Validate ON Key').first().json.rows[0].off_key }}*",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "send-welcome-wa",
+      "name": "Send Welcome WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2740, 160],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.API_SERVER_URL }}/api/sessions/{{ $env.DEFAULT_WA_SESSION_ID }}/send/text",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ number: $('Normalize Message').first().json.phone, message: '🎉 مرحباً ' + $('Validate ON Key').first().json.rows[0].full_name + '!\\nأنت الآن متصل بـ SheetMind AI.\\nلإنهاء الجلسة أرسل: ' + $('Validate ON Key').first().json.rows[0].off_key }) }}"
+      },
+      "credentials": { "httpHeaderAuth": { "name": "SheetMind API Key" } }
+    },
+    {
+      "id": "notify-login",
+      "name": "Notify Login",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2940, 100],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_WEBHOOK_NOTIFY }}",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ type:'login', name:$('Validate ON Key').first().json.rows[0].full_name, phone:$('Normalize Message').first().json.phone, platform:$('Normalize Message').first().json.platform }) }}"
+      }
+    },
+    {
+      "id": "session-check",
+      "name": "Session Check",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1140, 350],
+      "parameters": {
+        "operation": "get",
+        "key": "=session:{{ $json.user_id }}"
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "session-valid",
+      "name": "Session Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 350],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "sv-cond", "leftValue": "={{ $json.value }}", "rightValue": "", "operator": { "type": "string", "operation": "notEmpty" } }]
+        }
+      }
+    },
+    {
+      "id": "session-expired-tg",
+      "name": "Session Expired Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1540, 480],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $('Normalize Message').first().json.chat_id }}",
+        "text": "⏰ انتهت جلستك. أرسل مفتاح التفعيل للعودة."
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "renew-session",
+      "name": "Renew Session TTL",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1540, 320],
+      "parameters": {
+        "operation": "expire",
+        "key": "=session:{{ $json.user_id }}",
+        "ttl": 300
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "close-session-redis",
+      "name": "Close Session Redis",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1340, 200],
+      "parameters": {
+        "operation": "delete",
+        "key": "=session:{{ $json.user_id }}"
+      },
+      "credentials": { "redis": { "name": "Redis SheetMind" } }
+    },
+    {
+      "id": "terminate-session-db",
+      "name": "Terminate Session DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1540, 200],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE ai_sessions SET status='terminated', ended_at=NOW() WHERE ai_user_id=(SELECT id FROM ai_users WHERE phone=$1) AND status='active'",
+        "additionalFields": { "queryParams": "={{ [$json.phone] }}" }
+      },
+      "credentials": { "postgres": { "name": "PostgreSQL SheetMind" } }
+    },
+    {
+      "id": "send-goodbye-tg",
+      "name": "Send Goodbye Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1740, 200],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $('Normalize Message').first().json.chat_id }}",
+        "text": "👋 تم إنهاء جلستك بنجاح. إلى اللقاء!"
+      },
+      "credentials": { "telegram": { "name": "Telegram SheetMind Bot" } }
+    },
+    {
+      "id": "send-goodbye-wa",
+      "name": "Send Goodbye WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1740, 280],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.API_SERVER_URL }}/api/sessions/{{ $env.DEFAULT_WA_SESSION_ID }}/send/text",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ number:$('Normalize Message').first().json.phone, message:'👋 تم إنهاء جلستك بنجاح. إلى اللقاء!' }) }}"
+      },
+      "credentials": { "httpHeaderAuth": { "name": "SheetMind API Key" } }
+    },
+    {
+      "id": "notify-logout",
+      "name": "Notify Logout",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1940, 200],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_WEBHOOK_NOTIFY }}",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ type:'logout', phone:$('Normalize Message').first().json.phone, platform:$('Normalize Message').first().json.platform }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Webhook":     { "main": [[{ "node": "Normalize Message",      "type": "main", "index": 0 }]] },
+    "WhatsApp Webhook":     { "main": [[{ "node": "Normalize Message",      "type": "main", "index": 0 }]] },
+    "Normalize Message":    { "main": [[{ "node": "Rate Limit Check",       "type": "main", "index": 0 }]] },
+    "Rate Limit Check":     { "main": [[{ "node": "Rate Limit OK?",         "type": "main", "index": 0 }]] },
+    "Rate Limit OK?":       { "main": [[{ "node": "Message Type Router",    "type": "main", "index": 0 }], [{ "node": "Rate Exceeded Message", "type": "main", "index": 0 }]] },
+    "Message Type Router":  { "main": [
+      [{ "node": "Blacklist Check",    "type": "main", "index": 0 }],
+      [{ "node": "Close Session Redis","type": "main", "index": 0 }],
+      [{ "node": "Session Check",      "type": "main", "index": 0 }],
+      [{ "node": "Session Check",      "type": "main", "index": 0 }],
+      [{ "node": "Session Check",      "type": "main", "index": 0 }],
+      []
+    ]},
+    "Blacklist Check":      { "main": [[{ "node": "Is Blacklisted?",        "type": "main", "index": 0 }]] },
+    "Is Blacklisted?":      { "main": [[{ "node": "Validate ON Key",        "type": "main", "index": 0 }], []] },
+    "Validate ON Key":      { "main": [[{ "node": "Key Found?",             "type": "main", "index": 0 }]] },
+    "Key Found?":           { "main": [[{ "node": "Phone Match?",           "type": "main", "index": 0 }], [{ "node": "Increment Attempts", "type": "main", "index": 0 }]] },
+    "Phone Match?":         { "main": [[{ "node": "Close Old Session",      "type": "main", "index": 0 }], [{ "node": "Increment Attempts", "type": "main", "index": 0 }]] },
+    "Increment Attempts":   { "main": [[{ "node": "5+ Attempts?",           "type": "main", "index": 0 }]] },
+    "5+ Attempts?":         { "main": [[{ "node": "Add to Blacklist",       "type": "main", "index": 0 }], [{ "node": "Wrong Key Message",  "type": "main", "index": 0 }]] },
+    "Add to Blacklist":     { "main": [[{ "node": "Notify Suspicious",      "type": "main", "index": 0 }]] },
+    "Close Old Session":    { "main": [[{ "node": "Create Session Redis",   "type": "main", "index": 0 }]] },
+    "Create Session Redis": { "main": [[{ "node": "Insert AI Session DB",   "type": "main", "index": 0 }]] },
+    "Insert AI Session DB": { "main": [[{ "node": "Send Welcome Telegram",  "type": "main", "index": 0 }]] },
+    "Send Welcome Telegram":{ "main": [[{ "node": "Send Welcome WhatsApp",  "type": "main", "index": 0 }]] },
+    "Send Welcome WhatsApp":{ "main": [[{ "node": "Notify Login",           "type": "main", "index": 0 }]] },
+    "Close Session Redis":  { "main": [[{ "node": "Terminate Session DB",   "type": "main", "index": 0 }]] },
+    "Terminate Session DB": { "main": [[{ "node": "Send Goodbye Telegram",  "type": "main", "index": 0 }]] },
+    "Send Goodbye Telegram":{ "main": [[{ "node": "Send Goodbye WhatsApp",  "type": "main", "index": 0 }]] },
+    "Send Goodbye WhatsApp":{ "main": [[{ "node": "Notify Logout",          "type": "main", "index": 0 }]] },
+    "Session Check":        { "main": [[{ "node": "Session Valid?",         "type": "main", "index": 0 }]] },
+    "Session Valid?":       { "main": [[{ "node": "Renew Session TTL",      "type": "main", "index": 0 }], [{ "node": "Session Expired Telegram", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "saveManualExecutions": true }
+}
