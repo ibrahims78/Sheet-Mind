@@ -35,3 +35,4 @@ externalPort = 3000
 
 [userenv.shared]
 JWT_SECRET = "b5146e4c3cca5c2200b86a80d63cd81bd25529300a05292014501c4561728ddcbd9780199fd615518e6fa723cfe57a86"
+N8N_HOST = "https://n8n.sidawin8n.cfd"
