@@ -4,11 +4,12 @@ import { eq }               from "drizzle-orm";
 import bcrypt               from "bcryptjs";
 import { signToken, requireAuth } from "../lib/auth.js";
 import { logAudit }         from "../lib/audit.js";
+import { authRateLimiter }  from "../lib/rate-limit.js";
 
 const router = Router();
 
 // POST /api/auth/login
-router.post("/auth/login", async (req, res, next) => {
+router.post("/auth/login", authRateLimiter, async (req, res, next) => {
   try {
     const { username, password } = req.body as { username?: string; password?: string };
     if (!username?.trim() || !password) {
