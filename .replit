@@ -47,6 +47,7 @@ N8N_WF5_ID = "2Y2gTIMibmxVI4vQ"
 N8N_WF6_ID = "t1t2nzG3MZv2HrpP"
 N8N_WF7_ID = "U0RWzK9PcA5dwQia"
 N8N_WF8_ID = "o447o0jEx1LuDGT5"
+REDIS_URL = "rediss://default:gQAAAAAAAex-AAIgcDI4ZjNlMDMzNGE5ZGI0ZDFjODhmYTVjYjY2MThiOWVjMw@warm-tortoise-126078.upstash.io:6379"
 
 [nix]
 channel = "stable-25_05"
