@@ -48,6 +48,7 @@ N8N_WF6_ID = "t1t2nzG3MZv2HrpP"
 N8N_WF7_ID = "U0RWzK9PcA5dwQia"
 N8N_WF8_ID = "o447o0jEx1LuDGT5"
 REDIS_URL = "rediss://default:gQAAAAAAAex-AAIgcDI4ZjNlMDMzNGE5ZGI0ZDFjODhmYTVjYjY2MThiOWVjMw@warm-tortoise-126078.upstash.io:6379"
+NEON_DATABASE_URL = "postgresql://neondb_owner:npg_bZ4j2UTeXWJp@ep-lucky-cake-ap1hqggn.c-7.us-east-1.aws.neon.tech/neondb?sslmode=require"
 
 [nix]
 channel = "stable-25_05"
